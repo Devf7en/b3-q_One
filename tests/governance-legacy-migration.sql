@@ -60,3 +60,20 @@ DO $verify$ BEGIN
  IF EXISTS (SELECT 1 FROM one_runtime.governance_requests WHERE expires_at IS NULL)
  THEN RAISE EXCEPTION 'Missing expiry backfill'; END IF;
 END $verify$;
+
+BEGIN;
+UPDATE one_runtime.governance_requests SET status='expired',decided_at=now()
+ WHERE status='pending' AND expires_at<=now();
+INSERT INTO one_runtime.governance_audit(tenant_id,request_id,actor_id,event)
+SELECT tenant_id,id,requested_by,'expired' FROM one_runtime.governance_requests WHERE status='expired';
+DO $verify_expiry$ BEGIN
+ IF (SELECT count(*) FROM one_runtime.governance_requests WHERE status='expired')<>1
+ OR (SELECT count(*) FROM one_runtime.governance_audit WHERE event='expired')<>1
+ THEN RAISE EXCEPTION 'Expiry transition or audit missing'; END IF;
+END $verify_expiry$;
+ROLLBACK;
+DO $verify_rollback$ BEGIN
+ IF (SELECT count(*) FROM one_runtime.governance_requests WHERE status='pending')<>1
+ OR (SELECT count(*) FROM one_runtime.governance_audit)<>3
+ THEN RAISE EXCEPTION 'Expiry transaction rollback failed'; END IF;
+END $verify_rollback$;
