@@ -38,23 +38,17 @@ UPDATE one_runtime.governance_requests
 ALTER TABLE one_runtime.governance_requests
  ALTER COLUMN expires_at SET DEFAULT (now() + interval '24 hours'),
  ALTER COLUMN expires_at SET NOT NULL;
-DO $constraints$
-DECLARE constraint_name text;
-BEGIN
- SELECT conname INTO constraint_name
- FROM pg_constraint WHERE conrelid='one_runtime.governance_requests'::regclass
- AND contype='c' AND pg_get_constraintdef(oid) LIKE '%status%'
- AND pg_get_constraintdef(oid) LIKE '%approved%'
- AND pg_get_constraintdef(oid) LIKE '%rejected%'
- AND pg_get_constraintdef(oid) NOT LIKE '%expired%'
- ORDER BY oid LIMIT 1;
- IF constraint_name IS NULL THEN
-  RAISE EXCEPTION 'Expected legacy status constraint not found'; END IF;
- EXECUTE format('ALTER TABLE one_runtime.governance_requests DROP CONSTRAINT %I',constraint_name);
-END $constraints$;
+-- Explicit fixture constraint names; unknown source versions fail closed.
 ALTER TABLE one_runtime.governance_requests
- ADD CONSTRAINT governance_requests_status_v2
- CHECK (status IN ('pending','approved','rejected','expired'));
--- Preserve pre-existing decision constraints. Expired transitions will be
--- permitted only after reviewing the old lifecycle check separately.
+ DROP CONSTRAINT governance_requests_status_legacy,
+ DROP CONSTRAINT governance_requests_lifecycle_legacy,
+ ADD CONSTRAINT governance_requests_status_v2 CHECK(status IN ('pending','approved','rejected','expired')),
+ ADD CONSTRAINT governance_requests_lifecycle_v2 CHECK(
+ (status='pending' AND decided_by IS NULL AND decided_at IS NULL)
+ OR (status IN ('approved','rejected') AND decided_by IS NOT NULL AND decided_at IS NOT NULL)
+ OR (status='expired' AND decided_by IS NULL AND decided_at IS NOT NULL)),
+ ADD CONSTRAINT governance_requests_no_self_approval_v2 CHECK(decided_by IS NULL OR decided_by<>requested_by);
+ALTER TABLE one_runtime.governance_audit
+ DROP CONSTRAINT governance_audit_event_legacy,
+ ADD CONSTRAINT governance_audit_event_v2 CHECK(event IN ('registered','approved','rejected','expired'));
 COMMIT;
