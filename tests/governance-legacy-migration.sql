@@ -77,3 +77,42 @@ DO $verify_rollback$ BEGIN
  OR (SELECT count(*) FROM one_runtime.governance_audit)<>3
  THEN RAISE EXCEPTION 'Expiry transaction rollback failed'; END IF;
 END $verify_rollback$;
+
+-- Exercise migrated policies with a non-owner, non-BYPASSRLS role.
+BEGIN;
+CREATE ROLE one_legacy_acceptance_runtime NOLOGIN NOSUPERUSER NOBYPASSRLS;
+GRANT USAGE ON SCHEMA one_runtime TO one_legacy_acceptance_runtime;
+GRANT SELECT,UPDATE,DELETE ON one_runtime.governance_requests,one_runtime.governance_audit TO one_legacy_acceptance_runtime;
+SET LOCAL ROLE one_legacy_acceptance_runtime;
+SELECT set_config('one.tenant_id','00000000-0000-0000-0000-000000000001',true);
+DO $isolation$
+BEGIN
+ IF (SELECT count(*) FROM one_runtime.governance_requests)<>2
+ OR (SELECT count(*) FROM one_runtime.governance_audit)<>3
+ THEN RAISE EXCEPTION 'Own tenant records not visible'; END IF;
+ BEGIN
+  UPDATE one_runtime.governance_audit SET event='rejected';
+  RAISE EXCEPTION 'Audit update unexpectedly allowed';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM <> 'Governance audit events are append-only' THEN RAISE; END IF;
+ END;
+ BEGIN
+  DELETE FROM one_runtime.governance_audit;
+  RAISE EXCEPTION 'Audit delete unexpectedly allowed';
+ EXCEPTION WHEN insufficient_privilege THEN
+  IF SQLERRM <> 'Governance audit events are append-only' THEN RAISE; END IF;
+ END;
+END $isolation$;
+SELECT set_config('one.tenant_id','00000000-0000-0000-0000-000000000099',true);
+DO $foreign$
+DECLARE affected integer;
+BEGIN
+ IF EXISTS (SELECT 1 FROM one_runtime.governance_requests)
+ OR EXISTS (SELECT 1 FROM one_runtime.governance_audit)
+ THEN RAISE EXCEPTION 'Cross-tenant read leak'; END IF;
+ UPDATE one_runtime.governance_requests SET reason='unauthorized';
+ GET DIAGNOSTICS affected=ROW_COUNT;
+ IF affected<>0 THEN RAISE EXCEPTION 'Cross-tenant update leak'; END IF;
+END $foreign$;
+RESET ROLE;
+ROLLBACK;
